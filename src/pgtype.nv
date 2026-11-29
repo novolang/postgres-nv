@@ -143,33 +143,15 @@ pub fn oid_jsonb() -> Int
 // both timestamp types use, the base-10000 algebra a `numeric` needs,
 // and the small text forms a report is assembled from.
 
-// A two's-complement field of `width` bits, read as signed: 65535 is
-// -1, and a `numeric`'s sign word is exactly that.
-fn signed(raw: Int, width: Int) -> Int
-    if raw >= width / 2
-        raw - width
-    else
-        raw
-
 // One int16, sign included.  A `numeric`'s digit count, its weight,
 // its sign and its scale all arrive as one.
 fn i16_at(buf: Bytes, off: Int) -> Int
-    signed(bytes.u16_be_at(buf, off) ?? 0, 65536)
+    bits.sign_extend(bytes.u16_be_at(buf, off) ?? 0, 16)
 
 // One int32, sign included.  A `date`'s day count and an array's
 // dimension header arrive this way.
 fn i32_at(buf: Bytes, off: Int) -> Int
-    signed(bytes.u32_be_at(buf, off) ?? 0, 4294967296)
-
-// Division that rounds DOWN rather than toward zero, which is what a
-// microsecond count from before 2000 needs: a count one microsecond
-// below the epoch is the last microsecond of 1999-12-31 and not the
-// first of 2000, and `/` alone answers the second.
-fn floor_div(a: Int, b: Int) -> Int
-    let q = a / b
-    if a < 0 and q * b != a
-        return q - 1
-    q
+    bits.sign_extend(bytes.u32_be_at(buf, off) ?? 0, 32)
 
 // Two decimal digits, zero-padded: a month, a day, an hour, a minute.
 fn pad2(n: Int) -> Str
@@ -227,7 +209,7 @@ fn microseconds(dt: civil.CivilDateTime) -> Int
 // The inverse: the civil reading a microsecond count stands for, in
 // UTC.
 fn datetime_from_micros(micros: Int) -> civil.CivilDateTime
-    let day = floor_div(micros, 86400000000)
+    let day = int.floor_div(micros, 86400000000)
     let rest = micros - day * 86400000000
     // `rest` is in [0, 86400000000) by construction, so every field is
     // in range and the forced unwrap cannot fire.  There is no arm for
@@ -235,31 +217,6 @@ fn datetime_from_micros(micros: Int) -> civil.CivilDateTime
     let t = civil.time_of(rest / 3600000000, rest % 3600000000 / 60000000,
                           rest % 60000000 / 1000000, rest % 1000000 * 1000)!
     civil.datetime(civil.date_from_epoch_day(day + postgres_epoch_day()), t)
-
-// A binary32's bits widened to binary64 EXACTLY — including the
-// subnormals, which shifting the exponent field alone gets wrong by
-// every power of two, and the infinities and NaNs, which the same
-// shift happens to get right.
-fn widen_float4(bits32: Int) -> Float
-    let sign = bits.shl(bits.band(bits32, -2147483648), 32)
-    let exponent = bits.band(bits.shr(bits32, 23), 255)
-    let fraction = bits.band(bits32, 8388607)
-    // An all-ones exponent is an infinity or a NaN whatever the width,
-    // and moves up with its payload intact.
-    if exponent == 255
-        return float.from_bits(bits.bor(bits.bor(sign, 9218868437227405312),
-                                        bits.shl(fraction, 29)))
-    if exponent == 0
-        if fraction == 0
-            return float.from_bits(sign)
-        // A subnormal binary32 has no implicit leading one, so it
-        // normalises on the way up: the fraction's highest set bit
-        // becomes the binary64 exponent's implicit one.
-        let top = 63 - bits.leading_zeros(fraction)
-        return float.from_bits(bits.bor(bits.bor(sign, bits.shl(top + 874, 52)),
-                                        bits.shl(fraction - bits.shl(1, top), 52 - top)))
-    float.from_bits(bits.bor(bits.bor(sign, bits.shl(exponent + 896, 52)),
-                             bits.shl(fraction, 29)))
 
 // A run of digits with its trailing zeros dropped — the fraction of a
 // timestamp, which the server trims the same way: `09:30:00.500000`
@@ -807,7 +764,7 @@ fn offset_seconds(text: Str) -> ?Int
 // rendered as and the offset it was rendered at.
 fn to_utc(dt: civil.CivilDateTime, offset: Int) -> civil.CivilDateTime
     let seconds = civil.epoch_day(dt.date) * 86400 + dt.time.hour * 3600 + dt.time.minute * 60 + dt.time.second - offset
-    let day = floor_div(seconds, 86400)
+    let day = int.floor_div(seconds, 86400)
     let rest = seconds - day * 86400
     // As in `datetime_from_micros`, `rest` is in [0, 86400) by
     // construction and the forced unwrap cannot fire.
@@ -1113,11 +1070,11 @@ fn decode_int8_binary(raw: Bytes) -> Result<PgValue, pgerror.PgFault>
     Ok(PgInt(v: bytes.u64_be_at(raw, 0) ?? 0))
 
 // A `float4` in binary format: four bytes of IEEE 754 binary32, which
-// is a width this package's `Float` is not — see `widen_float4`.
+// is a width this package's `Float` is not — see `float.from_bits32`.
 fn decode_float4_binary(raw: Bytes) -> Result<PgValue, pgerror.PgFault>
     if wrong_len(oid_float4(), raw, 4)
         return Err(length_fault(oid_float4(), raw, 4))
-    Ok(PgFloat(v: widen_float4(bytes.u32_be_at(raw, 0) ?? 0)))
+    Ok(PgFloat(v: float.from_bits32(bytes.u32_be_at(raw, 0) ?? 0)))
 
 // A `float8` in binary format: eight bytes, which is a `Float`'s own
 // width, so the bits move across unchanged — subnormals, infinities
@@ -1563,49 +1520,18 @@ fn numeric_binary(n: PgNumeric) -> Bytes
 // A binary32's bits read back out of a binary64 that a binary32
 // widened to, or `None` for a value no binary32 widens to.
 //
-// The inverse of `widen_float4`, and it refuses more than it converts:
-// a value between two binary32s — 0.1, say — has no bits here, because
-// answering the nearest one is a rounding rule and a number the caller
-// did not write.  The subnormal band is checked by reconstructing the
-// binary32 and widening it again, so the answer is the one the forward
-// map agrees with rather than one this function hopes for.
+// The inverse of `float.from_bits32`, and it refuses more than it
+// converts: a value between two binary32s — 0.1, say — has no bits
+// here, because answering the nearest one is a rounding rule and a
+// number the caller did not write.  The bits `float.to_bits32` answers
+// are widened again and compared, so the answer is the one the forward
+// map agrees with.  A not-a-number answers the canonical quiet one.
 fn narrow_float4(f: Float) -> ?Int
-    let raw = float.to_bits(f)
-    let sign = bits.shl(bits.band(bits.shr(raw, 63), 1), 31)
-    let exponent = bits.band(bits.shr(raw, 52), 2047)
-    let fraction = bits.band(raw, 4503599627370495)
-    if exponent == 2047
-        if fraction == 0
-            return Some(bits.bor(sign, 2139095040))
-        // A NaN stays a NaN.  A payload that does not fit the narrower
-        // mantissa becomes the canonical quiet one, which is a NaN and
-        // not a different number.
-        return Some(bits.bor(sign, 2143289344))
-    if exponent == 0
-        if fraction == 0
-            return Some(sign)
-        return None
-    if exponent > 896
-        if exponent > 1150 or bits.band(fraction, 536870911) != 0
-            return None
-        return Some(bits.bor(bits.bor(sign, bits.shl(exponent - 896, 23)),
-                             bits.shr(fraction, 29)))
-    // The subnormal band: the widening normalised the fraction, so the
-    // inverse is the multiplication the forward map is.  `fraction32`
-    // is below 2^23 and the product is an integer, so the double
-    // multiplication is exact.
-    //
-    // An exact power of two in this band arrives with a ZERO binary64
-    // fraction — 2^-149 is the binary32 0x00000001 — so the check
-    // cannot ask the fraction to be non-zero: the round trip below it
-    // is what says whether the value is representable, and it answers
-    // `Some(1)` for 2^-149 while still refusing everything between two
-    // binary32s.
-    if exponent > 873
-        let smallest = float.from_bits(bits.shl(1172, 52))
-        let fraction32 = float.to_int(f * smallest)
-        if fraction32 > 0 and widen_float4(fraction32) == f
-            return Some(bits.bor(sign, fraction32))
+    let narrow = float.to_bits32(f)
+    if math.is_nan(f)
+        return Some((narrow & 2147483648) | 2143289344)
+    if float.from_bits32(narrow) == f
+        return Some(narrow)
     None
 
 // The refusal a `float4[]` gets for an element no binary32 widens to:

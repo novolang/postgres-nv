@@ -254,24 +254,15 @@ pub enum PgFrontend
 // not say what its fields mean.  These four are where the sign comes
 // back.
 
-// A two's-complement field of `width` bits read as signed: 65535 is
-// -1, 4294967295 is -1, and a `type_size` or a column length is
-// exactly that.
-fn signed(raw: Int, width: Int) -> Int
-    if raw >= width / 2
-        raw - width
-    else
-        raw
-
 // One int16, sign included.  PostgreSQL sends column counts, type
 // sizes and column positions this way.
 fn i16_at(buf: Bytes, off: Int) -> Int
-    signed(bytes.u16_be_at(buf, off) ?? 0, 65536)
+    bits.sign_extend(bytes.u16_be_at(buf, off) ?? 0, 16)
 
 // One int32, sign included.  This is the one that carries -1 for a
 // NULL column and for a NULL fast-path result.
 fn i32_at(buf: Bytes, off: Int) -> Int
-    signed(bytes.u32_be_at(buf, off) ?? 0, 4294967296)
+    bits.sign_extend(bytes.u32_be_at(buf, off) ?? 0, 32)
 
 // Where the NUL that ends a text field is, or the buffer's end when
 // there is none.  A field that runs to the end of a message is read as

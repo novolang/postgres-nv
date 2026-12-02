@@ -5,6 +5,12 @@ All notable changes to postgres-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.2 — 2026-12-02
+
+### Changed
+
+- The deadline clock of `pgconn` and the idle clock of `pgpool` call `time.now_ms()`; the private `now_ms` and `now_of`, which were `float.to_int(time.now() * 1000.0)`, are gone. The pool's `at_least` and `at_most` are `math.max` and `math.min`. No signature of the package changed.
+
 ## 0.1.1 — 2026-11-29
 
 ### Changed

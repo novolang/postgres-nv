@@ -262,16 +262,12 @@ fn fd_close(fd: Int) -> ?pgerror.PgFault [io]
 fn socket_path(host: Str, port: Int) -> Str
     "${host}/.s.PGSQL.${port}"
 
-// Milliseconds on the same clock `time.now` reads.
-fn now_ms() -> Int [time]
-    float.to_int(time.now() * 1000.0)
-
 // A deadline `ms` from now, or 0 for "no deadline" — which is what a
 // timeout of zero means everywhere in this package.
 fn deadline_after(ms: Int) -> Int [time]
     if ms <= 0
         return 0
-    now_ms() + ms
+    time.now_ms() + ms
 
 // How long is left, or -1 when there is no deadline to be inside.
 //
@@ -281,7 +277,7 @@ fn deadline_after(ms: Int) -> Int [time]
 fn left_ms(deadline: Int) -> Int [time]
     if deadline <= 0
         return -1
-    let left = deadline - now_ms()
+    let left = deadline - time.now_ms()
     if left < 0
         // cov: skip — a deadline can only be overrun by a transport
         // whose own `recv` blocks past it, and every wait this module

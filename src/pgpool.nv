@@ -153,26 +153,6 @@ pub struct PgAcquired
 
 // ── the pieces the bodies are built from ─────────────────────────────
 
-// The clock in milliseconds, the unit every policy number is in.
-//
-// `warm` and `reap` take their own reading because neither has a
-// caller-supplied one; every function that LENDS takes the caller's,
-// so that a test can age a pool without sleeping.
-fn now_of() -> Int [time]
-    float.to_int(time.now() * 1000.0)
-
-fn at_least(a: Int, b: Int) -> Int
-    if a > b
-        a
-    else
-        b
-
-fn at_most(a: Int, b: Int) -> Int
-    if a < b
-        a
-    else
-        b
-
 // The pool again with three counters MOVED TO — the absolute numbers,
 // not deltas, so that a caller cannot double-count by composing two
 // helpers.
@@ -260,7 +240,7 @@ fn kept(p: PgPool, c: pgconn.PgConn, now_ms: Int, served: Int) -> PgPool
     counted(relisted(p, list.concat(p.idle, [c]),
                      list.concat(p.idle_since_ms, [now_ms]),
                      list.concat(p.uses, [served]),
-                     at_least(p.lent - 1, 0),
+                     math.max(p.lent - 1, 0),
                      without_int(p.lent_pids, at),
                      without_int(p.lent_uses, at)),
             p.opened_total, p.closed_total, p.waits_total)
@@ -270,7 +250,7 @@ fn kept(p: PgPool, c: pgconn.PgConn, now_ms: Int, served: Int) -> PgPool
 fn forgotten(p: PgPool, c: pgconn.PgConn, closed: Int) -> PgPool
     let at = ledger_at(p, c)
     counted(relisted(p, p.idle, p.idle_since_ms, p.uses,
-                     at_least(p.lent - 1, 0),
+                     math.max(p.lent - 1, 0),
                      without_int(p.lent_pids, at),
                      without_int(p.lent_uses, at)),
             p.opened_total, p.closed_total + closed, p.waits_total)
@@ -390,8 +370,8 @@ pub fn new_pool(o: pgconn.PgConnectOptions, t: pgconn.PgTransport, policy: PgPoo
 // A `min_connections` above `max_connections` is capped rather than
 // refused: the limit is the limit.
 pub fn warm(p: PgPool) -> Result<PgPool, pgerror.PgFault> [io, net, time]
-    let target = at_most(at_least(p.policy.min_connections, 1),
-                         p.policy.max_connections)
+    let target = math.min(math.max(p.policy.min_connections, 1),
+                      p.policy.max_connections)
     var pool = p
     while pool.lent + list.len(pool.idle) < target
         let attempt = open_one(pool)
@@ -400,7 +380,7 @@ pub fn warm(p: PgPool) -> Result<PgPool, pgerror.PgFault> [io, net, time]
                 let _ = closed_all(pool)
                 return Err(f)
             Ok(c)  =>
-                pool = opened_into(pool, c, now_of())
+                pool = opened_into(pool, c, time.now_ms())
     Ok(pool)
 
 // One more idle connection, counted as opened.
@@ -573,7 +553,7 @@ pub fn discard(p: PgPool, c: pgconn.PgConn) -> PgPool [io, net]
 // forever.
 pub fn reap(p: PgPool, now_ms: Int) -> Result<PgPool, pgerror.PgFault> [io, net, time]
     let swept = sweep(p, now_ms)
-    let target = at_most(swept.policy.min_connections, swept.policy.max_connections)
+    let target = math.min(swept.policy.min_connections, swept.policy.max_connections)
     var pool = swept
     while pool.lent + list.len(pool.idle) < target
         let attempt = open_one(pool)
